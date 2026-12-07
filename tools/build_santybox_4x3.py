@@ -100,7 +100,14 @@ def fit_project_to_4x3(project):
             text = comment.get("text", "")
             marker = "// _twconfig_"
             if marker in text:
-                prefix = text.split(marker, 1)[0].rstrip()
+                before_marker = text.split(marker, 1)[0].rstrip()
+                lines = before_marker.splitlines()
+                # Remove the previous JSON config line before writing the new one.
+                try:
+                    json.loads(lines[-1])
+                    prefix = "\n".join(lines[:-1]).rstrip()
+                except (ValueError, IndexError):
+                    prefix = before_marker
                 config = {"width": 480, "height": 360}
                 comment["text"] = (
                     prefix
