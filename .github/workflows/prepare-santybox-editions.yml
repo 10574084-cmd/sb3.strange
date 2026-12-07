@@ -140,9 +140,9 @@ jobs:
               # Build Scratch-ready SB3 with project.json at the archive root and
               # all referenced media in the same root. Preserve every extra source
               # entry too, but normalize to its basename to avoid nested folders.
-              scratch_path = out / "Santybox-Strange-Scratch.sb3"
+              scratch_path = out / "Santybox-Strange-Scratch-Optimized.sb3"
               written = set()
-              with zipfile.ZipFile(scratch_path, "w", compression=zipfile.ZIP_STORED) as zout:
+              with zipfile.ZipFile(scratch_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
                   zout.writestr("project.json", json.dumps(project, ensure_ascii=False, separators=(",", ":")))
                   written.add("project.json")
                   for asset_name in refs:
@@ -160,8 +160,8 @@ jobs:
 
               # Decomp edition: editable project JSON plus each asset as a
               # separate file, with an inventory and target summary.
-              decomp_path = out / "Santybox-Strange-Decomp.zip"
-              with zipfile.ZipFile(decomp_path, "w", compression=zipfile.ZIP_STORED) as zout:
+              decomp_path = out / "Santybox-Strange-Decomp-Optimized.zip"
+              with zipfile.ZipFile(decomp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
                   zout.writestr("Santybox-Strange-Decomp/project.json",
                                 json.dumps(project, ensure_ascii=False, indent=2))
                   for asset_name in refs:
@@ -200,6 +200,7 @@ jobs:
               note("SUCCESS: Both editions were generated and passed ZIP checks.")
               note(f"Scratch edition: {scratch_path.stat().st_size:,} bytes")
               note(f"Decomp edition: {decomp_path.stat().st_size:,} bytes")
+              note("Compression: ZIP DEFLATED level 9 (lossless; project and media bytes unchanged).")
               note("Scratch project: standard SB3 archive, stage/project data preserved.")
               note("Decomp project: formatted project.json plus separate media files.")
               (out / "Inspection.txt").write_text("\n".join(report), encoding="utf-8")
