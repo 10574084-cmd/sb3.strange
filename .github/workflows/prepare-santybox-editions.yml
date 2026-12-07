@@ -1,0 +1,228 @@
+name: Prepare Santybox Scratch and Decomp editions
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/prepare-santybox-editions.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Download source release asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://github.com/10574084-cmd/sb3.strange/releases/download/wenkaa/Santybox.-.Strange.html.sb3" \
+            --output /tmp/santybox-source.sb3
+          echo "Downloaded bytes: $(stat -c%s /tmp/santybox-source.sb3)"
+          echo "SHA256:"
+          sha256sum /tmp/santybox-source.sb3
+
+      - name: Inspect and build editions
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, zipfile, hashlib, os, sys
+          from pathlib import Path
+          from collections import Counter
+
+          source = Path("/tmp/santybox-source.sb3")
+          out = Path("dist")
+          out.mkdir(exist_ok=True)
+          report = []
+
+          def note(s=""):
+              report.append(str(s))
+              print(s)
+
+          note("SANTYBOX STRANGE - SOURCE INSPECTION")
+          note("=" * 44)
+          note(f"Source size: {source.stat().st_size:,} bytes")
+          note(f"Source SHA256: {hashlib.sha256(source.read_bytes()).hexdigest()}")
+
+          if not zipfile.is_zipfile(source):
+              note("ERROR: The release asset is not a ZIP/SB3 archive.")
+              note("It may be an HTML export rather than an unpacked SB3.")
+              (out / "Inspection.txt").write_text("\n".join(report), encoding="utf-8")
+              sys.exit(2)
+
+          with zipfile.ZipFile(source) as zin:
+              bad = zin.testzip()
+              if bad:
+                  note(f"ERROR: ZIP integrity check failed at: {bad}")
+                  (out / "Inspection.txt").write_text("\n".join(report), encoding="utf-8")
+                  sys.exit(3)
+
+              names = [n for n in zin.namelist() if not n.endswith("/")]
+              project_paths = [n for n in names if n.rsplit("/", 1)[-1] == "project.json"]
+              note(f"ZIP entries: {len(names)}")
+              note(f"project.json candidates: {len(project_paths)}")
+
+              if not project_paths:
+                  note("ERROR: No project.json found in the archive.")
+                  note("First archive entries:")
+                  note("\n".join(names[:50]))
+                  (out / "Inspection.txt").write_text("\n".join(report), encoding="utf-8")
+                  sys.exit(4)
+
+              # Prefer a root-level project.json; otherwise use the first candidate.
+              project_path = "project.json" if "project.json" in names else project_paths[0]
+              project = json.loads(zin.read(project_path).decode("utf-8-sig"))
+              root_prefix = project_path.rsplit("/", 1)[0] + "/" if "/" in project_path else ""
+
+              # Index archive resources by basename so nested HTMLifier folders can
+              # be normalized into the root layout required by SB3.
+              source_by_basename = {}
+              for name in names:
+                  base = name.rsplit("/", 1)[-1]
+                  source_by_basename.setdefault(base, name)
+
+              refs = {}
+              target_rows = []
+              extension_ids = set()
+
+              for target in project.get("targets", []):
+                  target_name = target.get("name", "(unnamed)")
+                  costumes = target.get("costumes", []) or []
+                  sounds = target.get("sounds", []) or []
+                  is_stage = bool(target.get("isStage"))
+                  target_rows.append((target_name, is_stage, len(costumes), len(sounds)))
+
+                  for kind, items in (("image", costumes), ("sound", sounds)):
+                      for item in items:
+                          md5ext = item.get("md5ext")
+                          if not md5ext and item.get("assetId") and item.get("dataFormat"):
+                              md5ext = f'{item["assetId"]}.{item["dataFormat"]}'
+                          if md5ext:
+                              refs.setdefault(md5ext, kind)
+
+              extension_ids.update(project.get("extensions", []) or [])
+              stage = next((t for t in project.get("targets", []) if t.get("isStage")), {})
+              note(f"Project format: {project.get('meta', {}).get('semver', 'unknown')}")
+              note(f"VM metadata: {project.get('meta', {}).get('vm', 'unknown')}")
+              note(f"Targets: {len(target_rows)}")
+              note(f"Assets referenced: {len(refs)}")
+              note(f"Images referenced: {sum(1 for k in refs.values() if k == 'image')}")
+              note(f"Sounds referenced: {sum(1 for k in refs.values() if k == 'sound')}")
+              note(f"Extensions: {', '.join(sorted(extension_ids)) if extension_ids else '(none)'}")
+              note("")
+              note("TARGETS:")
+              for row in target_rows:
+                  note(f"  {'STAGE' if row[1] else 'SPRITE'} | {row[0]} | costumes={row[2]} | sounds={row[3]}")
+
+              missing = [name for name in refs if name not in source_by_basename]
+              note("")
+              note(f"Missing referenced assets: {len(missing)}")
+              if missing:
+                  note("First missing asset names:")
+                  note("\n".join("  " + x for x in missing[:30]))
+
+              note("")
+              note("EXTRA ENTRY SAMPLE:")
+              note("\n".join("  " + n for n in names[:25]))
+
+              if missing:
+                  note("")
+                  note("STOPPED: No output versions were generated because the source archive is incomplete.")
+                  (out / "Inspection.txt").write_text("\n".join(report), encoding="utf-8")
+                  sys.exit(5)
+
+              # Build Scratch-ready SB3 with project.json at the archive root and
+              # all referenced media in the same root. Preserve every extra source
+              # entry too, but normalize to its basename to avoid nested folders.
+              scratch_path = out / "Santybox-Strange-Scratch.sb3"
+              written = set()
+              with zipfile.ZipFile(scratch_path, "w", compression=zipfile.ZIP_STORED) as zout:
+                  zout.writestr("project.json", json.dumps(project, ensure_ascii=False, separators=(",", ":")))
+                  written.add("project.json")
+                  for asset_name in refs:
+                      original = source_by_basename[asset_name]
+                      if asset_name not in written:
+                          zout.writestr(asset_name, zin.read(original))
+                          written.add(asset_name)
+
+                  # Keep additional files that may be useful for project recovery.
+                  for name in names:
+                      base = name.rsplit("/", 1)[-1]
+                      if base not in written and base != "project.json":
+                          zout.writestr(base, zin.read(name))
+                          written.add(base)
+
+              # Decomp edition: editable project JSON plus each asset as a
+              # separate file, with an inventory and target summary.
+              decomp_path = out / "Santybox-Strange-Decomp.zip"
+              with zipfile.ZipFile(decomp_path, "w", compression=zipfile.ZIP_STORED) as zout:
+                  zout.writestr("Santybox-Strange-Decomp/project.json",
+                                json.dumps(project, ensure_ascii=False, indent=2))
+                  for asset_name in refs:
+                      original = source_by_basename[asset_name]
+                      zout.writestr("Santybox-Strange-Decomp/" + asset_name, zin.read(original))
+                  readme = [
+                      "# Santybox - Strange (Decomp Edition)",
+                      "",
+                      "This archive contains the Scratch project JSON and its referenced media files.",
+                      "",
+                      f"- Targets: {len(target_rows)}",
+                      f"- Images: {sum(1 for k in refs.values() if k == 'image')}",
+                      f"- Sounds: {sum(1 for k in refs.values() if k == 'sound')}",
+                      f"- Extensions: {', '.join(sorted(extension_ids)) if extension_ids else '(none)'}",
+                      "",
+                      "The Scratch project structure uses project.json and MD5-named media files.",
+                  ]
+                  zout.writestr("Santybox-Strange-Decomp/README.md", "\n".join(readme) + "\n")
+                  inventory = "\n".join(sorted(refs)) + "\n"
+                  zout.writestr("Santybox-Strange-Decomp/assets-list.txt", inventory)
+
+              # Final integrity checks.
+              for path in (scratch_path, decomp_path):
+                  with zipfile.ZipFile(path) as z:
+                      bad = z.testzip()
+                      if bad:
+                          raise RuntimeError(f"Final archive failed integrity check: {path} :: {bad}")
+
+              with zipfile.ZipFile(scratch_path) as z:
+                  final_names = set(z.namelist())
+                  final_missing = [name for name in refs if name not in final_names]
+                  if final_missing:
+                      raise RuntimeError(f"Scratch SB3 is missing {len(final_missing)} assets.")
+
+              note("")
+              note("SUCCESS: Both editions were generated and passed ZIP checks.")
+              note(f"Scratch edition: {scratch_path.stat().st_size:,} bytes")
+              note(f"Decomp edition: {decomp_path.stat().st_size:,} bytes")
+              note("Scratch project: standard SB3 archive, stage/project data preserved.")
+              note("Decomp project: formatted project.json plus separate media files.")
+              (out / "Inspection.txt").write_text("\n".join(report), encoding="utf-8")
+          PY
+
+      - name: Upload inspection/build outputs as workflow artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: santybox-inspection-and-editions
+          path: dist/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Add generated editions to the existing release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release upload wenkaa \
+            dist/Santybox-Strange-Scratch.sb3 \
+            dist/Santybox-Strange-Decomp.zip \
+            dist/Inspection.txt \
+            --repo 10574084-cmd/sb3.strange \
+            --clobber
