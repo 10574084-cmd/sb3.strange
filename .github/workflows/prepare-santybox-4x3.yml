@@ -1,0 +1,70 @@
+name: Build Santybox 4:3 Scratch Edition
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/build_santybox_4x3.py"
+      - ".github/workflows/prepare-santybox-4x3.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout builder
+        uses: actions/checkout@v4
+
+      - name: Ensure FFmpeg is installed
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      - name: Download verified original release asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://github.com/10574084-cmd/sb3.strange/releases/download/wenkaa/Santybox.-.Strange.html.sb3" \
+            --output /tmp/Santybox-original.sb3
+          echo "Downloaded bytes: $(stat -c%s /tmp/Santybox-original.sb3)"
+          sha256sum /tmp/Santybox-original.sb3
+
+      - name: Adapt to 4:3 and optimize media
+        run: |
+          python tools/build_santybox_4x3.py /tmp/Santybox-original.sb3 dist
+
+      - name: Upload build files as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: santybox-4x3-editions
+          path: |
+            dist/Santybox-Strange-Scratch-4x3-Optimized.sb3
+            dist/Santybox-Strange-Scratch-4x3-Lossless.sb3
+            dist/Santybox-Strange-Decomp-4x3-Optimized.zip
+            dist/Inspection-4x3.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish 4:3 editions to release wenkaa
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release upload wenkaa \
+            dist/Santybox-Strange-Scratch-4x3-Optimized.sb3 \
+            dist/Santybox-Strange-Scratch-4x3-Lossless.sb3 \
+            dist/Santybox-Strange-Decomp-4x3-Optimized.zip \
+            dist/Inspection-4x3.txt \
+            --repo 10574084-cmd/sb3.strange \
+            --clobber
