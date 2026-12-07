@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Build 4:3 Scratch-compatible editions of Santybox - Strange.\n\nThis build is automatically published to the wenkaa release.
 
-The original archive is read-only. The 4:3 edition uniformly scales the
-640x360 composition to 480x270 and centers it on Scratch's 480x360 stage.
+The original archive is read-only. The 4:3 edition compresses horizontal
+positions from 640px to 480px while preserving original vertical positions,
+sprite sizes, scripts, visibility states, and layer ordering.
 The high-compression edition transcodes WAV assets to high-quality LAME VBR
 q=0 MP3; a separate lossless edition retains every original WAV byte.
 """
@@ -31,81 +32,25 @@ COORDINATE_INPUTS = {
     "motion_setx": ("X",),
     "motion_changexby": ("DX",),
 }
-SIZE_INPUTS = {
-    "looks_setsizeto": ("SIZE",),
-    "looks_changesizeby": ("CHANGE",),
-}
-
-
-def scale_number(value, factor=SCALE):
-    number = round(float(value) * factor, 4)
-    if abs(number - round(number)) < 1e-9:
-        return str(int(round(number)))
-    return str(number).rstrip("0").rstrip(".")
-
-
-def scale_shadow_literals(value, factor=SCALE):
-    """Scale numeric primitive shadows only, leaving connected reporters intact."""
-    if isinstance(value, list):
-        if len(value) >= 2 and value[0] == 4 and isinstance(value[1], str):
-            try:
-                return [
-                    value[0],
-                    scale_number(value[1], factor),
-                    *[scale_shadow_literals(item, factor) for item in value[2:]],
-                ]
-            except (ValueError, TypeError):
-                pass
-        return [scale_shadow_literals(item, factor) for item in value]
-    if isinstance(value, dict):
-        return {key: scale_shadow_literals(item, factor) for key, item in value.items()}
-    return value
-
-
-def set_shadow_literals(value, replacement):
-    """Replace numeric primitive shadows in a Scratch input with one layout value."""
-    if isinstance(value, list):
-        if len(value) >= 2 and value[0] == 4 and isinstance(value[1], str):
-            try:
-                float(value[1])
-                return [value[0], str(replacement), *[
-                    set_shadow_literals(item, replacement) for item in value[2:]
-                ]]
-            except (ValueError, TypeError):
-                pass
-        return [set_shadow_literals(item, replacement) for item in value]
-    if isinstance(value, dict):
-        return {key: set_shadow_literals(item, replacement) for key, item in value.items()}
-    return value
-
-
 def fit_project_to_4x3(project):
-    """Fit the 640x360 source to Scratch 480x360 without compressing vertical motion.
+    """Adapt the source 640x360 layout to Scratch's 480x360 stage.
 
-    Horizontal positions and X-axis motion are scaled to 75%. Sprite sizes remain
-    at 75% to keep the original visual density; Y coordinates and Y-axis motion
-    stay in their original 360px coordinate space.
+    Only horizontal positions and X-axis movement distances are compressed
+    to 75%. Preserve original Y positions, sprite sizes, size-changing blocks,
+    visibility states, all scripts (including Preview loops), and layer order.
     """
     scaled_targets = 0
     scaled_blocks = 0
     config_updates = 0
 
-    top_row_targets = {"More button", "Reset button", "Gallery button", "Close button"}
-    manual_y = {"Lyrics": 84, **{name: 115 for name in top_row_targets}}
-
     for target in project.get("targets", []):
-        target_name = target.get("name", "")
-
         if not target.get("isStage"):
             if isinstance(target.get("x"), (int, float)):
                 target["x"] = round(target["x"] * SCALE, 4)
-            # Keep vertical positions in the full 360px stage.
-            if isinstance(target.get("size"), (int, float)):
-                target["size"] = round(target["size"] * SCALE, 4)
+            # Deliberately preserve Y and size from the original source.
             scaled_targets += 1
 
-        # The project uses global X/Y variables for icon positioning. Only X
-        # belongs to the horizontal 640px coordinate space.
+        # X is used by the source project as a global position variable.
         for variable in target.get("variables", {}).values():
             if (
                 len(variable) >= 2
@@ -124,26 +69,11 @@ def fit_project_to_4x3(project):
                     inputs[input_name] = scale_shadow_literals(inputs[input_name], SCALE)
                     changed = True
 
-            for input_name in SIZE_INPUTS.get(opcode, ()):
-                if input_name in inputs:
-                    inputs[input_name] = scale_shadow_literals(inputs[input_name], SCALE)
-                    changed = True
-
-            # Keep the top controls comfortably below the stage edge, and keep
-            # Lyrics at its established 4:3 visual anchor.
-            if target_name in manual_y and opcode in {
-                "motion_gotoxy", "motion_glidesecstoxy", "motion_sety"
-            } and "Y" in inputs:
-                inputs["Y"] = set_shadow_literals(inputs["Y"], manual_y[target_name])
-                changed = True
-
             if changed:
                 scaled_blocks += 1
 
-        if target_name in manual_y:
-            target["y"] = manual_y[target_name]
-
-        # TurboWarp's saved stage config comment.
+        # Update TurboWarp's saved stage configuration only. Do not rewrite
+        # costumes, visibility, layerOrder, or any Preview sprite scripts.
         for comment in target.get("comments", {}).values():
             text = comment.get("text", "")
             marker = "// _twconfig_"
@@ -165,38 +95,8 @@ def fit_project_to_4x3(project):
                 )
                 config_updates += 1
 
-    # Preview is a fully transparent helper sprite. Its old nested forever-loop
-    # repeatedly forced it to the front and raced other sprites' layer changes.
-    # Remove only that transparent layer loop; retain its costume/effect setup.
-    preview = next((t for t in project.get("targets", []) if t.get("name") == "Preview"), None)
-    preview_layer_guard_removed = 0
-    if preview:
-        blocks = preview.get("blocks", {})
-        for block_id, block in list(blocks.items()):
-            if block.get("opcode") == "looks_gotofrontback" and block.get("fields", {}).get("FRONT_BACK", [None])[0] == "front":
-                parent_id = block.get("parent")
-                parent = blocks.get(parent_id, {})
-                if parent.get("opcode") == "control_forever":
-                    grandparent_id = parent.get("parent")
-                    grandparent = blocks.get(grandparent_id, {})
-                    if grandparent.get("opcode") == "motion_gotoxy":
-                        grandparent["next"] = None
-                        blocks.pop(block_id, None)
-                        blocks.pop(parent_id, None)
-                        preview_layer_guard_removed += 1
+    return scaled_targets, scaled_blocks, config_updates
 
-        # Keep this invisible helper behind visible artwork and controls.
-        ordered = sorted(
-            project.get("targets", []),
-            key=lambda item: item.get("layerOrder", 0),
-        )
-        if preview in ordered:
-            ordered.remove(preview)
-            ordered.insert(1 if ordered else 0, preview)
-            for layer_index, item in enumerate(ordered):
-                item["layerOrder"] = layer_index
-
-    return scaled_targets, scaled_blocks, config_updates, preview_layer_guard_removed
 
 def verify_project_archive(path, project, expected_sound_format=None):
     with zipfile.ZipFile(path, "r") as archive:
@@ -262,7 +162,7 @@ def main():
 
     original_project = json.loads(source_files["project.json"].decode("utf-8-sig"))
     project_4x3 = copy.deepcopy(original_project)
-    scaled_targets, scaled_blocks, config_updates, preview_layer_guard_removed = fit_project_to_4x3(project_4x3)
+    scaled_targets, scaled_blocks, config_updates = fit_project_to_4x3(project_4x3)
 
     # The 4:3 lossless edition keeps every original media byte unchanged.
     lossless_files = {
@@ -385,10 +285,9 @@ def main():
             "# Santybox - Strange — 4:3 Decomp Edition",
             "",
             "- Stage: 480 x 360 (4:3).",
-            "- Stage: 480 x 360 (4:3); only horizontal positions and X-axis movement are scaled to 75%.",
-            "- Vertical positions and Y-axis movement remain in the original 360px coordinate space.",
-            "- Sprite sizes remain at 75%; top controls use a lower, consistent y=115 anchor.",
-            "- Transparent Preview layer loop removed so it cannot reorder other sprites continuously.",
+            "- Stage: 480 x 360 (4:3); horizontal positions and X-axis movement are scaled to 75%.",
+            "- Original vertical positions, vertical motion, and sprite sizes are preserved.",
+            "- Original sprite visibility, all scripts and loops, and layer ordering are preserved.",
             "- SVG image bytes preserved unchanged.",
             "- Sounds converted from WAV to high-quality LAME VBR q=0 MP3 to reduce size.",
             "- MP3 conversion is lossy; the separate Scratch 4:3 Lossless edition retains the original WAV files.",
@@ -426,13 +325,13 @@ def main():
         f"Images preserved: {len(image_refs)} (SVG bytes unchanged)",
         f"Sounds preserved: {len(sound_refs)} (MP3 edition, q=0)",
         "Stage: 480 x 360 (4:3)",
-        "Composition: horizontal fit from 640 x 360 to 480 x 360; vertical space preserved",
+        "Composition: horizontal fit from 640 x 360 to 480 x 360; original vertical layout and sprite sizes preserved",
         f"Targets transformed: {scaled_targets}",
         f"Blocks adjusted: {scaled_blocks}",
         f"TurboWarp config comments updated: {config_updates}",
-        f"Transparent Preview layer loops removed: {preview_layer_guard_removed}",
-        "Layout: X positions and horizontal motion scaled to 75%; Y positions and vertical motion preserved.",
-        "Sprite sizes: 75%; top controls anchored at y=115 and Lyrics at y=84.",
+        "Preview: all original scripts and loops preserved.",
+        "Layer order and visibility states preserved for all sprites.",
+        "Layout: X positions and horizontal motion scaled to 75%; original Y positions and sprite sizes preserved.",
         f"Sound references updated: {updated_sound_refs}",
         f"Original WAV bytes: {original_wav_bytes:,}",
         f"MP3 bytes: {mp3_bytes:,}",
