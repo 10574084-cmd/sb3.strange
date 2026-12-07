@@ -10,12 +10,20 @@ import argparse
 import copy
 import hashlib
 import json
+import shutil
 import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
 
 SCALE = 0.75
+FFMPEG_BIN = shutil.which("ffmpeg")
+if not FFMPEG_BIN:
+    try:
+        import imageio_ffmpeg
+        FFMPEG_BIN = imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception as error:
+        raise RuntimeError("FFmpeg binary not found; install imageio-ffmpeg.") from error
 COORDINATE_INPUTS = {
     "motion_gotoxy": ("X", "Y"),
     "motion_glidesecstoxy": ("X", "Y"),
@@ -224,7 +232,7 @@ def main():
             input_path.write_bytes(wav_bytes)
 
             command = [
-                "ffmpeg",
+                FFMPEG_BIN,
                 "-hide_banner",
                 "-loglevel",
                 "error",
