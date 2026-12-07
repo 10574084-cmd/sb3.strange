@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build 4:3 Scratch-compatible editions of Santybox - Strange.
+"""Build 4:3 Scratch-compatible editions of Santybox - Strange.\n\nThis build is automatically published to the wenkaa release.
 
 The original archive is read-only. The 4:3 edition uniformly scales the
 640x360 composition to 480x270 and centers it on Scratch's 480x360 stage.
