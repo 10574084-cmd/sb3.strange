@@ -32,6 +32,31 @@ COORDINATE_INPUTS = {
     "motion_setx": ("X",),
     "motion_changexby": ("DX",),
 }
+def scale_number(value, factor=SCALE):
+    number = round(float(value) * factor, 4)
+    if abs(number - round(number)) < 1e-9:
+        return str(int(round(number)))
+    return str(number).rstrip("0").rstrip(".")
+
+
+def scale_shadow_literals(value, factor=SCALE):
+    """Scale numeric primitive shadows only, leaving connected reporters intact."""
+    if isinstance(value, list):
+        if len(value) >= 2 and value[0] == 4 and isinstance(value[1], str):
+            try:
+                return [
+                    value[0],
+                    scale_number(value[1], factor),
+                    *[scale_shadow_literals(item, factor) for item in value[2:]],
+                ]
+            except (ValueError, TypeError):
+                pass
+        return [scale_shadow_literals(item, factor) for item in value]
+    if isinstance(value, dict):
+        return {key: scale_shadow_literals(item, factor) for key, item in value.items()}
+    return value
+
+
 def fit_project_to_4x3(project):
     """Adapt the source 640x360 layout to Scratch's 480x360 stage.
 
