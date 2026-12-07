@@ -222,8 +222,8 @@ jobs:
         shell: bash
         run: |
           gh release upload wenkaa \
-            dist/Santybox-Strange-Scratch.sb3 \
-            dist/Santybox-Strange-Decomp.zip \
+            dist/Santybox-Strange-Scratch-Optimized.sb3 \
+            dist/Santybox-Strange-Decomp-Optimized.zip \
             dist/Inspection.txt \
             --repo 10574084-cmd/sb3.strange \
             --clobber
